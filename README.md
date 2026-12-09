@@ -7,8 +7,11 @@ What it adds to DiE:
 - **Static unpacking**: DiE's built-in unpackers, a UPX header repair, an OEP finder, and a generic decompressor that rebuilds a PE. It restores UPX 5 files including relocations and imports.
 - **Deobfuscation views**: recovered strings, API-hash resolution, and a .NET view for obfuscated names.
 - **Tools**: PE edits on copies, HTML/Markdown/JSON reports, a custom-signature maker, batch scanning, and optional external tools (upx, de4dot).
+- **The same analysis from the console**: `diec --helper <file>` prints the Packing tab's report as JSON (see [From the console](#from-the-console-diec---helper)).
 
-Build: see [Build (Windows, MSVC)](#build-windows-msvc). Details of every feature are in the section below.
+**Download**: the [releases](https://github.com/EGKrb/DiE-Helper/releases) hold `DiE-Helper_<version>_win64.zip`, a Windows x64 build (Qt 6, the signature database, the Helper's hints and custom signatures, licenses). Extract it anywhere and run `die.exe` (window) or `diec.exe` (console); nothing to install. Build it yourself: see [Build (Windows, MSVC)](#build-windows-msvc). Details of every feature are in the section below.
+
+DiE-Helper is also part of [Fathom](https://github.com/EGKrb/Fathom), the x64dbg-based debugger: its `die.scan`, `die.packing`, `die.open` and `die.update` commands run it on the module being debugged (its file, or its image read from memory), with the OEP candidates translated to the debuggee's addresses.
 
 Detect It Easy is created and maintained by [horsicq](https://github.com/horsicq). This is an independent, unofficial fork that is not affiliated with the original project. The original MIT license and copyright are kept in [LICENSE](LICENSE).
 
@@ -98,6 +101,24 @@ Known limits:
 - Example: `db_custom/PE/packer_UPX_renamed_sections.2.sg` detects UPX whose sections were renamed. It reports e.g.
   `UPX (renamed sections) (5.30) [sections: abc0,abc1]`, and stays silent on normal UPX.
 
+### From the console: `diec --helper`
+`diec --helper <file>...` runs the Packing tab's analysis without the GUI and prints, for each file, the report the tab
+exports as JSON (an array for several files):
+- `file`: name, path, size, SHA-256, type, PE32/64, EXE/DLL, .NET, image base, entropy, imports, TLS callbacks, overlay;
+- `verdict`: `summary`, `level` (`clean` / `suspicious` / `packed`), `packingScore`, `obfuscationScore` (0-100),
+  `namedPackers`, `namedObfuscators`;
+- `detections`: DiE's detections with the signature file that matched;
+- `sections`, `entryPoint`, and the ranked `indicators` (category, severity, weight, title, details, address or offset);
+- `extras`: two tables, **OEP candidates** (address, RVA, section, rule, confidence, details: the static OEP finder of
+  the *Find OEP* button) and **Unpacking hint** (the `hints.json` entry for the packer DiE named, the generic method
+  when it names none).
+
+```
+diec --helper sample.exe > report.json
+```
+
+Nothing is run. It uses the main and custom databases as a normal scan does (`-D`, `-C`).
+
 ### Updating the signature database without touching this work
 The official DB lives in the submodule `dep/Detect-It-Easy` (`db/`). The Helper and custom signatures live outside it
 (`helper/`, `db_custom/`, `src/gui/helper/`). To update, do any one of:
@@ -113,6 +134,7 @@ The official DB lives in the submodule `dep/Detect-It-Easy` (`db/`). The Helper 
    - The first build takes ~25 min (2900 steps, all cores). Later builds are incremental (seconds to a couple of minutes) because `_build\` is kept.
    - Other Qt location: `set QT_PREFIX_PATH=C:\Qt\6.x.y\msvc2022_64` first.
    - Do not add `include_directories()` / global flags under `src/gui`: the `die` target compiles all widget libraries directly, so it would rebuild ~1000 files.
+   - Without Qt's linguist tools (an `aqt` install without `qttools`), configure with `-DDIE_BUILD_TRANSLATIONS=OFF`: the build is the same, without the translation files (the releases are built that way).
 
 Test samples: `_samples\build_samples.cmd` builds hello-world EXEs/DLLs (x86/x64), a .NET sample, an anti-debug/TLS
 sample, a .NET sample with obfuscated names, UPX-packed copies, renamed/scrambled UPX and a fake "unknown packer".
@@ -133,6 +155,7 @@ They are for scanning only.
 | Report / signature maker / batch scan | `helperreport.*`, `helpersignaturemaker.*`, `helperbatch.*` |
 | Hints loader / Options page / settings | `src/gui/helper/helperhints.*`, `helperoptionswidget.*`, `helpersettings.*` |
 | Build list + install rules | `src/gui/helper/helper.cmake` |
+| `diec --helper` (the engine above, no GUI) | `src/console/main_console.cpp`, `src/console/CMakeLists.txt` |
 | Hook points in existing files (marked `[Helper]`) | `dep/die_widget/die_widget.*` (signals `resultsReady`/`resultSelected`/`scanCleared`, `addResultTab`), `dep/FormatWidgets/formatswidget.*` (forwarding, getters), `src/gui/guimainwindow.*`, `src/gui/dialogoptions.*`, `src/gui/diegui.cmake` |
 
 ---
