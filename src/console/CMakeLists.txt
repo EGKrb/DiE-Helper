@@ -27,7 +27,18 @@ if(UNIX AND NOT APPLE)
     include(GNUInstallDirs)
 endif()
 
+# [Helper] The engine of the Packing tab (no GUI code) for diec --helper
+set(DIEC_HELPER_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../gui/helper)
+set(DIEC_HELPER_SOURCES
+    ${DIEC_HELPER_DIR}/helperevidence.cpp
+    ${DIEC_HELPER_DIR}/helperverdict.cpp
+    ${DIEC_HELPER_DIR}/helperhints.cpp
+    ${DIEC_HELPER_DIR}/helperoepfinder.cpp
+    ${DIEC_HELPER_DIR}/helperreport.cpp
+)
+
 set(DIEC_SOURCES
+    ${DIEC_HELPER_SOURCES}
     ${DIE_SCRIPT_SOURCES}
     ${XOPTIONS_SOURCES}
     ${ENTROPYPROCESS_SOURCES}
@@ -51,15 +62,23 @@ if(MSVC)
     target_link_options(diec PRIVATE /MANIFEST:NO)
 endif()
 
-target_include_directories(diec PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_include_directories(diec PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${DIEC_HELPER_DIR})
 
 target_link_libraries(diec PRIVATE
     die_updater_qt
     xsimd
-    capstone_x86
+    capstone  # [Helper] the full Capstone, as die: the reduced x86 build has no branch groups, which the OEP finder needs
     Qt${DIE_QT_MAJOR}::Core
     Qt${DIE_QT_MAJOR}::Concurrent
 )
+
+# [Helper] the verdict carries a QColor: Qt Gui's headers and library, without the Qt::Gui target, whose QT_GUI_LIB
+# would make the shared headers (XOptions, XFormats) pull in the widgets. diec stays a console program.
+if(NOT TARGET Qt${DIE_QT_MAJOR}::Gui)
+    find_package(Qt${DIE_QT_MAJOR} REQUIRED COMPONENTS Gui)
+endif()
+target_include_directories(diec PRIVATE $<TARGET_PROPERTY:Qt${DIE_QT_MAJOR}::Gui,INTERFACE_INCLUDE_DIRECTORIES>)
+target_link_libraries(diec PRIVATE $<TARGET_LINKER_FILE:Qt${DIE_QT_MAJOR}::Gui>)
 
 if(TARGET die_update)
     add_dependencies(diec die_update)

@@ -33,6 +33,16 @@
 #include "xoptions.h"
 #include "xscanengineconsole.h"
 #include "dieupdater.h"
+// [Helper] DiE Helper's analysis from the console (--helper): the engine of the Packing tab, without the GUI
+#include "helperevidence.h"
+#include "helperhints.h"
+#include "helperoepfinder.h"
+#include "helperreport.h"
+#include "helperverdict.h"
+
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 
 // diec on the shared XScanEngineConsole. The overrides keep the established
 // die-specific behavior: EntropyProcess/XFileInfo output for -e/-i/-S,
@@ -56,6 +66,7 @@ protected:
 
 private:
     XOptions::CR printFileInfo(const QString &sFileName, const QString &sString, XScanEngine::SCAN_OPTIONS *pScanOptions);
+    XOptions::CR runHelper(const QStringList &listArgs, XScanEngine::SCAN_OPTIONS *pScanOptions, XBinary::PDSTRUCT *pPdStruct);  // [Helper]
 
     DiE_Script &m_dieScript;
     QCommandLineOption m_clTest;
@@ -64,6 +75,7 @@ private:
     QCommandLineOption m_clCheckUpdate;
     QCommandLineOption m_clUpdate;
     QCommandLineOption m_clExtraDatabase;
+    QCommandLineOption m_clHelper;  // [Helper]
 };
 
 DIEConsole::DIEConsole(QCoreApplication &app, DiE_Script &dieScript, const QString &sDescription)
@@ -75,7 +87,10 @@ DIEConsole::DIEConsole(QCoreApplication &app, DiE_Script &dieScript, const QStri
       m_clCheckUpdate(QStringList() << "checkupdate", QCoreApplication::translate("DIEConsole", "Check for a database update (exit code 1: available)")),
       m_clUpdate(QStringList() << "update", QCoreApplication::translate("DIEConsole", "Download and install a database update")),
       m_clExtraDatabase(QStringList() << "E" << "extradatabase",
-                        QCoreApplication::translate("DIEConsole", "Removed extra database option"), "path")
+                        QCoreApplication::translate("DIEConsole", "Removed extra database option"), "path"),
+      m_clHelper(QStringList() << "helper",
+                 QCoreApplication::translate("DIEConsole", "DiE Helper's analysis of each file as JSON: the verdict, DiE's detections, sections, entry "
+                                                           "point, ranked indicators, original-entry-point candidates and the unpacking hint"))
 {
 }
 
@@ -87,6 +102,7 @@ void DIEConsole::addEngineOptions(QCommandLineParser *pParser)
     pParser->addOption(m_clCheckUpdate);
     pParser->addOption(m_clUpdate);
     pParser->addOption(m_clExtraDatabase);
+    pParser->addOption(m_clHelper);
 }
 
 void DIEConsole::applyEngineOptions(const QCommandLineParser *pParser, XScanEngine::SCAN_OPTIONS *pScanOptions)
@@ -156,6 +172,11 @@ bool DIEConsole::processEngineModes(const QCommandLineParser *pParser, const QSt
         return true;
     }
 
+    if (pParser->isSet(m_clHelper)) {
+        *pnResult = runHelper(listArgs, pScanOptions, pPdStruct);
+        return true;
+    }
+
     if (pParser->isSet(m_clCreateTar)) {
         // Pack the main database (-D, default $data/db) into a TAR archive
         // that can also be used as a main (-D) or custom (-C) database.
@@ -204,6 +225,109 @@ bool DIEConsole::processEngineModes(const QCommandLineParser *pParser, const QSt
     }
 
     return bHandled;
+}
+
+// [Helper] One JSON report per file (an array for several): HelperReport's JSON, the one the Packing tab exports,
+// with two extra tables: the original-entry-point candidates of the static OEP finder, and the unpacking hint of
+// helper/hints.json for the packer DiE named (the generic method when none). Static: nothing is run.
+XOptions::CR DIEConsole::runHelper(const QStringList &listArgs, XScanEngine::SCAN_OPTIONS *pScanOptions, XBinary::PDSTRUCT *pPdStruct)
+{
+    if (listArgs.isEmpty()) {
+        fprintf(stderr, "%s\n", qPrintable(tr("--helper needs a file")));
+        return XOptions::CR_INVALIDPARAMETER;
+    }
+
+    bool bDatabase = m_dieScript.loadDatabase(pScanOptions, pPdStruct);
+
+    if (!bDatabase) {
+        fprintf(stderr, "%s\n", qPrintable(tr("No signature database: the report has no detections")));
+    }
+
+    HelperHints hints;
+    hints.load(XOptions::convertPathName(QString("$data/helper/hints.json")));
+
+    QJsonArray arrayReports;
+
+    for (const QString &sFileName : listArgs) {
+        HelperEvidence::RESULT evidence = HelperEvidence::analyze(sFileName);
+        QList<XScanEngine::SCANSTRUCT> listRecords;
+
+        if (bDatabase) {
+            listRecords = m_dieScript.scanFile(sFileName, pScanOptions, pPdStruct).listRecords;
+        }
+
+        QList<HelperReport::EXTRA> listExtras;
+
+        if (evidence.bIsValid) {
+            HelperOepFinder::RESULT oep = HelperOepFinder::find(sFileName);  // its own progress state: the scan has used up pPdStruct
+            HelperReport::EXTRA extraOep = {};
+            extraOep.sTitle = QString("OEP candidates");
+            extraOep.listHeaders << "Address" << "RVA" << "Section" << "Rule" << "Confidence" << "Details";
+
+            for (const HelperOepFinder::CANDIDATE &candidate : oep.listCandidates) {
+                extraOep.listRows.append(QStringList() << QString("0x%1").arg(candidate.nAddress, 0, 16) << QString("0x%1").arg(candidate.nRVA, 0, 16)
+                                                       << candidate.sSection << candidate.sRule << QString::number(candidate.nConfidence)
+                                                       << candidate.sDetails);
+            }
+
+            listExtras.append(extraOep);
+
+            HelperVerdict::RESULT verdict = HelperVerdict::compute(evidence, listRecords);
+            HelperHints::HINT hint = {};
+            bool bHint = false;
+
+            for (const QString &sPacker : verdict.listNamedPackers + verdict.listNamedObfuscators) {
+                if (hints.lookup(sPacker, &hint)) {
+                    bHint = true;
+                    break;
+                }
+            }
+
+            if (!bHint && (verdict.level != HelperVerdict::LEVEL_CLEAN)) {
+                bHint = hints.getGeneric(&hint);
+            }
+
+            if (bHint) {
+                HelperReport::EXTRA extraHint = {};
+                extraHint.sTitle = QString("Unpacking hint");
+                extraHint.listHeaders << "Field" << "Value";
+                extraHint.listRows.append(QStringList() << "name" << hint.sName);
+                extraHint.listRows.append(QStringList() << "what_it_does" << hint.sWhatItDoes);
+                extraHint.listRows.append(QStringList() << "oep_pattern" << hint.sOepPattern);
+
+                for (const QString &sItem : hint.listTryFirst) {
+                    extraHint.listRows.append(QStringList() << "try_first" << sItem);
+                }
+
+                for (const QString &sItem : hint.listTools) {
+                    extraHint.listRows.append(QStringList() << "tools" << sItem);
+                }
+
+                for (const QString &sItem : hint.listPitfalls) {
+                    extraHint.listRows.append(QStringList() << "pitfalls" << sItem);
+                }
+
+                if (!hint.sNotes.isEmpty()) {
+                    extraHint.listRows.append(QStringList() << "notes" << hint.sNotes);
+                }
+
+                if (evidence.bIsDll && !hint.sDllNotes.isEmpty()) {
+                    extraHint.listRows.append(QStringList() << "dll_notes" << hint.sDllNotes);
+                }
+
+                listExtras.append(extraHint);
+            }
+        }
+
+        QString sReport = HelperReport::build(HelperReport::FORMAT_JSON, sFileName, evidence, listRecords, listExtras);
+        arrayReports.append(QJsonDocument::fromJson(sReport.toUtf8()).object());
+    }
+
+    QByteArray baOutput = (arrayReports.count() == 1) ? QJsonDocument(arrayReports.at(0).toObject()).toJson(QJsonDocument::Indented)
+                                                       : QJsonDocument(arrayReports).toJson(QJsonDocument::Indented);
+    fwrite(baOutput.constData(), 1, baOutput.size(), stdout);
+
+    return XOptions::CR_SUCCESS;
 }
 
 XOptions::CR DIEConsole::reportScanErrors(XScanEngine::SCAN_RESULT *pScanResult)
